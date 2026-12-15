@@ -13,8 +13,9 @@ python cc-check.py src/a.cpp src/b.c        # given files
 
 - Run it from the repository's root: the changed files' paths are relative to it.
 - The rules: Complex Method, Excess Number of Function Arguments, Complex Conditional, Bumpy Road,
-  Large Method, Lines of Code in a Single File, Duplicated Function Blocks. The options `-C`, `-A`,
-  `-L`, `-B`, `-M`, `-F` set the allowed maxima (by default CodeScene's: 8, 4, 1, 1, 69, 999).
+  Deep, Nested Complexity, Large Method, Lines of Code in a Single File, Duplicated Function Blocks.
+  The options `-C`, `-A`, `-L`, `-B`, `-N`, `-M`, `-F` set the allowed maxima (by default
+  CodeScene's: 8, 4, 1, 1, 3, 69, 999).
 - A function's issue disabled by CodeScene's directive in a `//` comment right above it
   (`// @CodeScene(disable:"Excess Number of Function Arguments")`, `@CodeScene(disable-all)`) isn't
   listed, only counted in the summary.

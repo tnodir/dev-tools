@@ -1,9 +1,10 @@
 """Report functions exceeding CodeScene's limits: cyclomatic complexity (Complex Method),
 the number of arguments (Excess Number of Function Arguments), the logical operators
-in a branch's condition (Complex Conditional), the nested blocks (Bumpy Road), the function's
-lines of code (Large Method) and the file's ones (Lines of Code in a Single File).
+in a branch's condition (Complex Conditional), the nested blocks (Bumpy Road), the nesting depth
+(Deep, Nested Complexity), the function's lines of code (Large Method) and the file's ones
+(Lines of Code in a Single File).
 
-Usage: python <the folder>/cc-check.py [-C 8] [-A 4] [-L 1] [-B 1] [-M 69] [-F 999]
+Usage: python <the folder>/cc-check.py [-C 8] [-A 4] [-L 1] [-B 1] [-N 3] [-M 69] [-F 999]
        [--changed] [--if-braces] [<files>...]
   --changed   also check the .c/.cpp/.h files changed vs HEAD (staged, unstaged and untracked)
   --if-braces with --changed: also the braces of the changed if's bodies (check-if-braces.py HEAD),
@@ -25,6 +26,11 @@ A bump is a body (an if/else branch, a loop's or switch's body) of a function's 
 statement, which contains another if/loop/switch; CodeScene reports a Bumpy Road from 2 bumps
 (fortps.c: fort_pstree_handle_opened_proc_locked() and fort_pstree_update_service_proc()
 have 2 bumps, the file's other functions have at most 1).
+
+The nesting depth is the max number of the nested if/loop/switch statements (an "else if" chain
+is one level; the lambdas' bodies inside expressions aren't counted); CodeScene reports a Deep,
+Nested Complexity from 4 (Fort's StatManager::updateTrafficList() @a49347e51: a for with 3 nested
+ifs, "Nesting depth = 4 conditionals"; no other function of Fort's sources has 4+).
 
 The defaults are CodeScene's C++ ones (code-health-rules.cpp.json of "What Are the Default
 Threshold Values for Different Programming Languages?", helpcenter.codescene.com): the warnings'
@@ -100,6 +106,7 @@ RULE_NAMES = {
     "args": "Excess Number of Function Arguments",
     "logical": "Complex Conditional",
     "bumps": "Bumpy Road Ahead",
+    "nesting": "Deep, Nested Complexity",
     "method_lines": "Large Method",
 }
 
@@ -166,6 +173,8 @@ class StatementParser:
     def __init__(self, tokens):
         self.tokens = tokens
         self.pos = 0
+        self.depth = 0
+        self.max_depth = 0
 
     def peek(self):
         return self.tokens[self.pos] if self.pos < len(self.tokens) else None
@@ -190,10 +199,10 @@ class StatementParser:
             return self.compound(), []
 
         if tok in ("if", "while", "for", "switch"):
-            return True, self.control(tok)
+            return True, self.nested(self.control, tok)
 
         if tok == "do":
-            return True, self.do_while()
+            return True, self.nested(self.do_while)
 
         if tok in ("case", "default"):
             while self.peek() not in (":", None):
@@ -212,6 +221,14 @@ class StatementParser:
         if self.peek() == "}":
             self.next()
         return has_control
+
+    def nested(self, parse, *args):
+        """Parses a control statement one nesting level deeper; returns its bodies' flags."""
+        self.depth += 1
+        self.max_depth = max(self.max_depth, self.depth)
+        bodies = parse(*args)
+        self.depth -= 1
+        return bodies
 
     def control(self, keyword):
         self.next()
@@ -251,17 +268,18 @@ class StatementParser:
             self.next()
 
 
-def func_bumps(body):
+def func_structure(body):
+    """Returns (bumps, the control statements' max nesting depth) of the function's body."""
     tokens = TOKEN_RE.findall(PREPROCESSOR_RE.sub("", body))
     if "{" not in tokens:
-        return 0
+        return 0, 0
 
     parser = StatementParser(tokens[tokens.index("{") + 1 :])
 
     bumps = 0
     while parser.peek() not in ("}", None):
         bumps += sum(parser.statement()[1])
-    return bumps
+    return bumps, parser.max_depth
 
 
 def check_func(src, func, limits):
@@ -283,9 +301,12 @@ def check_func(src, func, limits):
             yield "logical", (f"{path}:{func.start_line + line_off}: {func.name}:"
                               f" conditional's && and || = {ops}")
 
-    bumps = func_bumps(body)
+    bumps, depth = func_structure(body)
     if bumps > limits.bumps:
         yield "bumps", f"{where}: bumps = {bumps}"
+
+    if depth > limits.nesting:
+        yield "nesting", f"{where}: nesting depth = {depth}"
 
     if func.nloc > limits.method_lines:
         yield "method_lines", f"{where}: lines of code = {func.nloc}"
@@ -423,6 +444,8 @@ def main():
     parser.add_argument("-L", dest="logical", type=int, default=1,
             help="max allowed && and || in an if/while condition")
     parser.add_argument("-B", dest="bumps", type=int, default=1, help="max allowed bumps")
+    parser.add_argument("-N", dest="nesting", type=int, default=3,
+            help="max allowed nesting depth of the control statements")
     parser.add_argument("-M", dest="method_lines", type=int, default=69,
             help="max allowed lines of code of a function")
     parser.add_argument("-F", dest="file_lines", type=int, default=999,
@@ -452,6 +475,7 @@ def main():
 
     print(f"{count} issue(s) (cc > {limits.cc}, arguments > {limits.args},"
           f" conditional's && and || > {limits.logical}, bumps > {limits.bumps},"
+          f" nesting depth > {limits.nesting},"
           f" function's lines > {limits.method_lines}, file's lines > {limits.file_lines},"
           f" duplicated functions)"
           f" in {len(files)} file(s)"
