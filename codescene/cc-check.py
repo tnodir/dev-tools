@@ -22,10 +22,16 @@ CodeScene reports a Complex Method from cc = 9 (fort_conf_io_valid()).
 A Complex Conditional is an if/while condition with 2+ "&&"/"||"
 (fort_conf_rules_valid(): 2, fort_conf_io_valid(): 3 by CodeScene).
 
-A bump is a body (an if/else branch, a loop's or switch's body) of a function's top-level
-statement, which contains another if/loop/switch; CodeScene reports a Bumpy Road from 2 bumps
-(fortps.c: fort_pstree_handle_opened_proc_locked() and fort_pstree_update_service_proc()
-have 2 bumps, the file's other functions have at most 1).
+A bump is a body (an if/else branch, a loop's or switch's body; not the function's) directly
+containing a leaf conditional: an if/switch without nested if/switch ("else if" is the chain's
+next branch, not a nested if). CodeScene reports a Bumpy Road from 2 bumps. Fitted on Fort's
+reports by CodeScene: fortps.c @6d8c09414~1's fort_pstree_handle_opened_proc_locked() and
+fort_pstree_update_service_proc() (2 bumps; the commit's "else if" left 1), iprange.cpp
+@e236f44b1~1's IpRange::parseList() (2 bumps: a loop's body has "if (...) continue;" and
+"if (...) { if (...) {...} } else if (...) {...}" - its first branch is one, the loop's body by
+the guard is the other; counting a top-level statement's bodies having a control gave 1) and
+the same file's sortIp6PairArray() (1 bump: "for (...) { if (...) { if (...) {...} } else
+{...} }").
 
 The nesting depth is the max number of the nested if/loop/switch statements (an "else if" chain
 is one level; the lambdas' bodies inside expressions aren't counted); CodeScene reports a Deep,
@@ -167,6 +173,26 @@ def branch_conditions(body):
         yield body.count("\n", 0, m.start()), body[m.end() : pos - 1]
 
 
+class Structure(NamedTuple):
+    """A statement's (or a body's statements') conditionals: whether there is an if/switch,
+    whether there is a leaf one (an if/switch without nested ones), the bumps inside."""
+
+    has_cond: bool = False
+    has_leaf: bool = False
+    bumps: int = 0
+
+    def combine(self, other):
+        return Structure(self.has_cond or other.has_cond, self.has_leaf or other.has_leaf,
+                         self.bumps + other.bumps)
+
+    @staticmethod
+    def of_control(is_cond, bodies):
+        """A control statement's: each of its bodies having a leaf conditional is a bump."""
+        nested_cond = any(body.has_cond for body in bodies)
+        return Structure(is_cond or nested_cond, is_cond and not nested_cond,
+                         sum(body.bumps + body.has_leaf for body in bodies))
+
+
 class StatementParser:
     """Parses the statements' structure of a function's body tokens."""
 
@@ -192,67 +218,67 @@ class StatementParser:
                 return
 
     def statement(self):
-        """Returns (is control statement or contains one, the bodies' "contains one" flags)."""
+        """Parses a statement; returns its Structure (a compound's statements' combined)."""
         tok = self.peek()
 
         if tok == "{":
-            return self.compound(), []
+            return self.compound()
 
         if tok in ("if", "while", "for", "switch"):
-            return True, self.nested(self.control, tok)
+            return self.nested(self.control, tok)
 
         if tok == "do":
-            return True, self.nested(self.do_while)
+            return self.nested(self.do_while)
 
         if tok in ("case", "default"):
             while self.peek() not in (":", None):
                 self.next()
             self.next()
-            return False, []
+            return Structure()
 
         self.simple()
-        return False, []
+        return Structure()
 
     def compound(self):
         self.next()  # {
-        has_control = False
+        result = Structure()
         while self.peek() not in ("}", None):
-            has_control |= self.statement()[0]
+            result = result.combine(self.statement())
         if self.peek() == "}":
             self.next()
-        return has_control
+        return result
 
     def nested(self, parse, *args):
-        """Parses a control statement one nesting level deeper; returns its bodies' flags."""
+        """Parses a control statement one nesting level deeper; returns its Structure."""
         self.depth += 1
         self.max_depth = max(self.max_depth, self.depth)
-        bodies = parse(*args)
+        result = parse(*args)
         self.depth -= 1
-        return bodies
+        return result
 
     def control(self, keyword):
         self.next()
         self.skip_balanced("(", ")")
-        bodies = [self.statement()[0]]
+        bodies = [self.statement()]
 
         while keyword == "if" and self.peek() == "else":
             self.next()
             if self.peek() == "if":  # else if: the chain's next branch
                 self.next()
                 self.skip_balanced("(", ")")
-            bodies.append(self.statement()[0])
+            bodies.append(self.statement())
 
-        return bodies
+        return Structure.of_control(keyword in ("if", "switch"), bodies)
 
     def do_while(self):
         self.next()
-        bodies = [self.statement()[0]]
+        bodies = [self.statement()]
         if self.peek() == "while":
             self.next()
             self.skip_balanced("(", ")")
         if self.peek() == ";":
             self.next()
-        return bodies
+        return Structure.of_control(False, bodies)
 
     def simple(self):
         """Skips an expression or declaration statement."""
@@ -278,7 +304,7 @@ def func_structure(body):
 
     bumps = 0
     while parser.peek() not in ("}", None):
-        bumps += sum(parser.statement()[1])
+        bumps += parser.statement().bumps
     return bumps, parser.max_depth
 
 
