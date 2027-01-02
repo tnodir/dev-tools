@@ -9,3 +9,5 @@ Development helpers shared by projects, each in its own folder with its README a
   (lizard-based), and of the braces of the `if`s' bodies.
 - [breakpad](breakpad/README.md): opens a crash dump in WinDbg with the program's PDB files.
 - [icon](icon/README.md): compresses PNG icons losslessly by oxipng.
+- [flagvec](flagvec/README.md): converts the countries' SVG flags to one file of outlines, drawn
+  without an SVG library.
